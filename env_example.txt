@@ -1,0 +1,26 @@
+# Save this file in the same folder as bot.py under the name   .env
+# (exactly that: a dot, then env, nothing else). Never share this file.
+
+DATABASE_URL=postgresql://postgres.xxxx:YOUR-DB-PASSWORD@aws-0-xx.pooler.supabase.com:5432/postgres
+
+# Which AI answers the customers: claude or gemini
+AI_PROVIDER=claude
+
+# Claude (key from the Claude Console)
+ANTHROPIC_API_KEY=paste-your-claude-console-key-here
+# CLAUDE_MODEL=claude-haiku-5-5
+# CLAUDE_FALLBACK_MODELS=claude-sonnet-5-5
+
+# Gemini (key from Google AI Studio) - only used when AI_PROVIDER=gemini
+GEMINI_API_KEY=paste-your-google-ai-studio-key-here
+# GEMINI_MODEL=gemini-3.5-flash-lite
+# GEMINI_THINKING=low
+
+# Test chat window (web.py)
+# ACCESS_CODE=some-word
+# SHOW_SEARCHES=1
+
+# Shopify sync (shopify_sync.py) - from Dev Dashboard -> your app -> Settings
+# SHOPIFY_STORE=your-store.myshopify.com
+# SHOPIFY_CLIENT_ID=paste-client-id
+# SHOPIFY_CLIENT_SECRET=paste-client-secret

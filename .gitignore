@@ -1,0 +1,8 @@
+# secrets and local output must never go to GitHub
+.env
+clean_output/
+shopify_parts.csv
+shopify_fitment.csv
+shopify_sample.json
+__pycache__/
+*.pyc

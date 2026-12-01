@@ -1,22 +1,4 @@
-"""
-web.py  -  test chat window for the Recycar / CarsAndPartsHub parts bot
-
-Runs the same bot as bot.py behind a small web page.
-
-On your own computer:
-    python web.py
-    then open  http://localhost:8000  in the browser
-
-Settings in ".env" (same file as for bot.py):
-    GEMINI_API_KEY=...
-    DATABASE_URL=...
-    ACCESS_CODE=some-word        optional: testers must type this word to open the chat
-    SHOW_SEARCHES=1              optional: 1 = testers can see the database searches (default),
-                                           0 = hide them
-
-Needs:  pip install flask
-On a host such as Render the start command is:  gunicorn web:app
-"""
+# Test chat window (Flask) for the parts bot
 
 import hmac
 import os
@@ -30,27 +12,27 @@ try:
 except ImportError:
     sys.exit("Flask is missing. Run:  python -m pip install flask")
 
-import bot                      # loads .env and the bot itself
+import bot
 
 ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()
 SHOW_SEARCHES = os.environ.get("SHOW_SEARCHES", "1").strip() not in ("0", "false", "no", "")
-MAX_MESSAGE_LENGTH = 600        # characters per customer message
-MAX_MESSAGES_PER_CHAT = 40      # protects the free Gemini quota
+MAX_MESSAGE_LENGTH = 600
+MAX_MESSAGES_PER_CHAT = 40
 MAX_OPEN_CHATS = 200
-CHAT_LIFETIME = 2 * 60 * 60     # seconds without activity before a chat is forgotten
+CHAT_LIFETIME = 2 * 60 * 60
 
 app = Flask(__name__)
 
 _lock = threading.Lock()
-_chats = {}                     # chat id -> {"chat", "lock", "count", "seen"}
-_shared = {}                    # Gemini client and instructions, created on first use
+_chats = {}
+_shared = {}
 
 
 def shared():
     with _lock:
         if not _shared:
-            if not os.environ.get("GEMINI_API_KEY") and not os.environ.get("GOOGLE_API_KEY"):
-                raise RuntimeError("GEMINI_API_KEY is missing")
+            if not bot.api_key_present():
+                raise RuntimeError(f"{bot.API_KEY_NAME} is missing")
             instructions, _ = bot.build_instructions()
             _shared["client"] = bot.make_client()
             _shared["instructions"] = instructions
@@ -125,7 +107,7 @@ def chat():
         try:
             answer = entry["chat"].reply(message)
         except bot.ModelBusy as exc:
-            entry["count"] -= 1                      # a failed message does not use up the limit
+            entry["count"] -= 1
             print(f"[model busy] {exc}", flush=True)
             return jsonify(error=bot.BUSY_MESSAGE), 503
         except Exception as exc:
@@ -293,7 +275,7 @@ PAGE = r"""<!doctype html>
 
 
 if __name__ == "__main__":
-    on_host = "PORT" in os.environ                 # hosting platforms set PORT
+    on_host = "PORT" in os.environ
     port = int(os.environ.get("PORT", "8000"))
     if not on_host:
         print(f"Open this address in your browser:  http://localhost:{port}")

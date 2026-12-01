@@ -1,0 +1,43 @@
+# Shopify -> database sync: quick run every 3 hours, complete run nightly.
+# Secrets: DATABASE_URL, SHOPIFY_STORE, SHOPIFY_CLIENT_ID, SHOPIFY_CLIENT_SECRET
+name: Shopify sync
+
+on:
+  schedule:
+    # change */3 to */2 or * to run more often
+    - cron: "17 */3 * * *"
+    - cron: "43 1 * * *"      # nightly, UTC
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "changed = quick run, full = complete download"
+        type: choice
+        options: [changed, full]
+        default: changed
+
+concurrency:
+  group: shopify-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SHOPIFY_STORE: ${{ secrets.SHOPIFY_STORE }}
+      SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
+      SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install what the sync needs
+        run: pip install pandas psycopg2-binary
+      - name: Complete run (nightly, or chosen by hand)
+        if: github.event.schedule == '43 1 * * *' || inputs.mode == 'full'
+        run: python shopify_sync.py --full
+      - name: Quick run (only what changed)
+        if: github.event.schedule != '43 1 * * *' && inputs.mode != 'full'
+        run: python shopify_sync.py --changed
