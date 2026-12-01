@@ -154,6 +154,7 @@ create index if not exists fitment_part_idx     on fitment (part_id);
 -- chatbot search: find_parts, vehicle_overview
 
 drop function if exists find_parts(text, text[], integer, text, text, text, text, integer);
+drop function if exists find_parts(text, text[], integer, text, text, text, text, integer, text, text);
 create function find_parts(
     p_make        text     default null,
     p_models      text[]   default null,
@@ -162,7 +163,9 @@ create function find_parts(
     p_side        text     default null,
     p_position    text     default null,
     p_part_number text     default null,
-    p_limit       integer  default 8
+    p_limit       integer  default 8,
+    p_category    text     default null,
+    p_subcategory text     default null
 )
 returns table (
     part_id integer, title text, price double precision, url text,
@@ -182,6 +185,8 @@ declare
     v_side   text    := lower(nullif(trim(p_side), ''));
     v_pos    text    := lower(nullif(trim(p_position), ''));
     v_limit  integer := greatest(coalesce(p_limit, 8), 1);
+    v_cat    text    := lower(nullif(trim(p_category), ''));
+    v_sub    text    := lower(nullif(trim(p_subcategory), ''));
 begin
     select nullif(string_agg(replace(plainto_tsquery('english', ph)::text, '&', '|'), ' | '), '')::tsquery,
            nullif(string_agg('(' || plainto_tsquery('english', ph)::text || ')', ' | '), '')::tsquery
@@ -219,6 +224,8 @@ begin
             join parts p on p.part_id = c.part_id
             where p.status = 'Active' and coalesce(p.stock_qty, 1) > 0
               and not p.needs_review
+              and (v_cat is null or lower(p.category) = v_cat)
+              and (v_sub is null or lower(p.subcategory) = v_sub)
               and (v_any  is null or p.search @@ v_any)
               and (v_side is null or p.side     is null or p.side     in (v_side, 'both'))
               and (v_pos  is null or p.position is null or p.position in (v_pos,  'both'))
@@ -241,6 +248,8 @@ begin
         join parts p on p.part_id = n.part_id
         where n.part_number = v_pn
           and p.status = 'Active' and coalesce(p.stock_qty, 1) > 0 and not p.needs_review
+          and (v_cat is null or lower(p.category) = v_cat)
+          and (v_sub is null or lower(p.subcategory) = v_sub)
           and (v_any  is null or p.search @@ v_any)
           and (v_side is null or p.side     is null or p.side     in (v_side, 'both'))
           and (v_pos  is null or p.position is null or p.position in (v_pos,  'both'))
@@ -254,6 +263,8 @@ begin
                case when v_all is null or p.search @@ v_all then 'all' else 'some' end
         from parts p
         where p.status = 'Active' and coalesce(p.stock_qty, 1) > 0 and not p.needs_review
+          and (v_cat is null or lower(p.category) = v_cat)
+          and (v_sub is null or lower(p.subcategory) = v_sub)
           and (v_any is null or p.search @@ v_any)
           and (v_side is null or p.side     is null or p.side     in (v_side, 'both'))
           and (v_pos  is null or p.position is null or p.position in (v_pos,  'both'))
@@ -270,7 +281,8 @@ create function vehicle_overview(
     p_models text[]  default null,
     p_year   integer default null
 )
-returns table (category text, parts integer, price_from double precision, price_to double precision)
+returns table (category text, subcategory text, parts integer,
+               price_from double precision, price_to double precision)
 language plpgsql stable
 set search_path = public, extensions
 set jit = off
@@ -298,43 +310,19 @@ begin
                                            where p.title ilike '%' || m || '%'))
     ),
     stock as (
-        select p.part_id, p.price::double precision as price, p.search
+        select p.part_id, p.price::double precision as price,
+               coalesce(p.category, 'Other parts') as category,
+               coalesce(p.subcategory, '') as subcategory
         from ids join parts p on p.part_id = ids.part_id
         where p.status = 'Active' and coalesce(p.stock_qty, 1) > 0 and not p.needs_review
-    ),
-    cats (ord, category, q) as (values
-        ( 0, 'ALL PARTS FOR THIS VEHICLE',            null::tsquery),
-        ( 1, 'Headlights',                            to_tsquery('english', 'headlight | headlamp')),
-        ( 2, 'Tail lights',                           to_tsquery('english', 'taillight | taillamp | (tail <-> light) | (tail <-> lamp)')),
-        ( 3, 'Fog, dome and other lights',            to_tsquery('english', 'fog | dome | (reading <-> lamp) | (marker <-> light)')),
-        ( 4, 'Mirrors',                               to_tsquery('english', 'mirror')),
-        ( 5, 'Bumpers and grilles',                   to_tsquery('english', 'bumper | (radiator <-> grille) | (kidney <-> grille)')),
-        ( 6, 'Hood, fenders, trunk and body panels',  to_tsquery('english', 'hood | bonnet | fender | tailgate | decklid | (trunk <-> lid) | (quarter <-> panel)')),
-        ( 7, 'Doors, door panels and handles',        to_tsquery('english', '(door <-> panel) | (door <-> handle) | (door <-> shell) | (door <-> lock) | latch')),
-        ( 8, 'Window regulators and switches',        to_tsquery('english', 'regulator | (window <-> switch)')),
-        ( 9, 'Glass',                                 to_tsquery('english', 'glass')),
-        (10, 'Wheels and tires',                      to_tsquery('english', 'rim | tire | (wheel <-> cap) | (spare <-> wheel)')),
-        (11, 'Suspension and steering',               to_tsquery('english', '(control <-> arm) | strut | shock | knuckle | spindle | (coil <-> spring) | (air <-> spring) | (steering <-> rack) | (rack <-> pinion) | (sway <-> bar) | stabilizer')),
-        (12, 'Brakes',                                to_tsquery('english', 'caliper | rotor | (brake <-> booster) | (master <-> cylinder) | (abs <-> pump) | (anti <-> lock)')),
-        (13, 'Engine, cooling and intake',            to_tsquery('english', 'alternator | starter | radiator | manifold | turbo | turbocharger | throttle | (engine <-> mount) | (water <-> pump) | (air <-> intake) | (oil <-> cooler) | intercooler')),
-        (14, 'Transmission and drivetrain',           to_tsquery('english', 'transmission | differential | driveshaft | (drive <-> shaft) | (axle <-> shaft) | (transfer <-> case)')),
-        (15, 'Exhaust',                               to_tsquery('english', 'exhaust | muffler | catalytic')),
-        (16, 'Seats and seat belts',                  to_tsquery('english', 'seat | headrest | seatbelt')),
-        (17, 'Interior trim, console and dashboard',  to_tsquery('english', 'console | dashboard | dash | glove | armrest | (trim <-> panel) | carpet | (sun <-> visor)')),
-        (18, 'Steering wheel, column and airbag',     to_tsquery('english', '(steering <-> wheel) | (steering <-> column) | airbag | (clock <-> spring)')),
-        (19, 'Audio, navigation and displays',        to_tsquery('english', 'radio | speaker | amplifier | subwoofer | navigation | display | screen | (head <-> unit) | antenna')),
-        (20, 'Instrument cluster and switches',       to_tsquery('english', 'cluster | speedometer | switch')),
-        (21, 'Control modules and computers',         to_tsquery('english', 'module | computer | ecu')),
-        (22, 'Climate control and A/C',               to_tsquery('english', 'heater | blower | climate | (air <-> conditioning) | (ac <-> compressor) | condenser | evaporator')),
-        (23, 'Wipers and washers',                    to_tsquery('english', 'wiper | washer')),
-        (24, 'Fuel system',                           to_tsquery('english', 'fuel | injector'))
     )
-    select c.category, count(s.part_id)::integer, min(s.price), max(s.price)
-    from cats c
-    left join stock s on c.q is null or s.search @@ c.q
-    group by c.ord, c.category
-    having count(s.part_id) > 0 or c.ord = 0
-    order by c.ord;
+    select 'ALL PARTS FOR THIS VEHICLE'::text, ''::text, count(*)::integer, min(s.price), max(s.price)
+    from stock s
+    union all
+    (select s.category, s.subcategory, count(*)::integer, min(s.price), max(s.price)
+     from stock s
+     group by s.category, s.subcategory
+     order by s.category, count(*) desc);
 end
 $$;
 
@@ -351,29 +339,7 @@ alter table fitment      enable row level security;
 alter table part_numbers enable row level security;
 
 
-create table if not exists sales (
-    line_item_id       bigint primary key,
-    order_id           bigint not null,
-    order_name         text,
-    sold_at            timestamptz not null,
-    updated_at         timestamptz,
-    cancelled_at       timestamptz,
-    financial_status   text,
-    fulfillment_status text,
-    part_id            integer references parts (part_id) on delete set null,
-    handle             text,
-    shopify_product_id bigint,
-    title              text,
-    sku                text,
-    quantity           integer not null,
-    returned_quantity  integer not null default 0,
-    unit_price         numeric(10, 2),
-    currency           text,
-    channel            text not null default 'shopify'
-);
-create index if not exists sales_part_idx on sales (part_id);
-create index if not exists sales_sold_at_idx on sales (sold_at);
-
+-- sync log
 create table if not exists sync_log (
     sync_id      bigint generated always as identity primary key,
     source       text not null default 'shopify',
@@ -381,20 +347,16 @@ create table if not exists sync_log (
     started_at   timestamptz not null,
     finished_at  timestamptz not null default now(),
     parts_seen   integer,
-    sales_seen   integer,
     note         text
 );
 
-alter table sales    enable row level security;
 alter table sync_log enable row level security;
 
 do $$
 begin
     if exists (select 1 from pg_roles where rolname = 'powerbi_reader') then
-        grant select on sales, sync_log to powerbi_reader;
-        drop policy if exists powerbi_read on sales;
+        grant select on sync_log to powerbi_reader;
         drop policy if exists powerbi_read on sync_log;
-        create policy powerbi_read on sales    for select to powerbi_reader using (true);
         create policy powerbi_read on sync_log for select to powerbi_reader using (true);
     end if;
 end $$;

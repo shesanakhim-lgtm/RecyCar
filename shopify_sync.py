@@ -67,37 +67,7 @@ SOURCE_TITLE = "Dismantly data + part title"
 PART_FIELDS = ["Part", "SKU", "Make", "Where the fitment comes from", "Status", "Price", "Link",
                "Category", "Subcategory", "Part name", "Part code", "Chassis",
                "Donor stock ids", "Shopify id", "Listed at", "Part numbers", "Stock"]
-SALE_FIELDS = ["line_item_id", "order_id", "order_name", "sold_at", "updated_at", "cancelled_at",
-               "financial_status", "fulfillment_status", "handle", "shopify_product_id", "title",
-               "sku", "quantity", "returned_quantity", "unit_price", "currency"]
 
-ORDERS_QUERY = """
-query Orders($cursor: String, $filter: String) {
-  orders(first: 10, after: $cursor, query: $filter, sortKey: UPDATED_AT) {
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      id
-      name
-      createdAt
-      updatedAt
-      cancelledAt
-      displayFinancialStatus
-      displayFulfillmentStatus
-      lineItems(first: 20) {
-        nodes {
-          id
-          title
-          sku
-          quantity
-          currentQuantity
-          discountedUnitPriceSet { shopMoney { amount currencyCode } }
-          product { id handle }
-        }
-      }
-    }
-  }
-}
-"""
 FIT_FIELDS = ["Make", "Model", "Year from", "Year to", "Link"]
 
 
@@ -506,58 +476,6 @@ def to_rows(products):
 
 
 # 'gid://shopify/LineItem/123?x=1' -> '123'
-def gid_number(gid):
-    tail = str(gid or "").rsplit("/", 1)[-1].split("?", 1)[0]
-    return tail if tail.isdigit() else ""
-
-
-# Sold order lines; None when the app has no read_orders scope
-def fetch_sales(host, token, since=None):
-    rows, cursor = [], None
-    flt = f"updated_at:>'{since}'" if since else None
-    try:
-        while True:
-            data = graphql(host, token, cursor, query=ORDERS_QUERY,
-                           variables={"cursor": cursor, "filter": flt}, whole=True)["orders"]
-            for order in data["nodes"]:
-                for item in (order.get("lineItems") or {}).get("nodes") or []:
-                    money = ((item.get("discountedUnitPriceSet") or {}).get("shopMoney") or {})
-                    product = item.get("product") or {}
-                    quantity = int(item.get("quantity") or 0)
-                    current = item.get("currentQuantity")
-                    rows.append({
-                        "line_item_id": gid_number(item.get("id")),
-                        "order_id": gid_number(order.get("id")),
-                        "order_name": order.get("name") or "",
-                        "sold_at": order.get("createdAt") or "",
-                        "updated_at": order.get("updatedAt") or "",
-                        "cancelled_at": order.get("cancelledAt") or "",
-                        "financial_status": order.get("displayFinancialStatus") or "",
-                        "fulfillment_status": order.get("displayFulfillmentStatus") or "",
-                        "handle": product.get("handle") or "",
-                        "shopify_product_id": gid_number(product.get("id")),
-                        "title": " ".join(str(item.get("title") or "").split()),
-                        "sku": item.get("sku") or "",
-                        "quantity": quantity,
-                        "returned_quantity": max(quantity - int(current), 0) if current is not None else 0,
-                        "unit_price": money.get("amount") or "",
-                        "currency": money.get("currencyCode") or "",
-                    })
-            if not data["pageInfo"]["hasNextPage"]:
-                return [r for r in rows if r["line_item_id"] and r["order_id"] and r["sold_at"]]
-            cursor = data["pageInfo"]["endCursor"]
-            time.sleep(0.3)
-    except (SyncError, KeyError, TypeError) as err:
-        text = str(err)
-        if "ACCESS_DENIED" in text or "denied access" in text or "read_orders" in text:
-            print("  ! orders were not read: the app has no read_orders permission yet "
-                  "(add it in the Dev Dashboard, release the version, approve it on the store)")
-        else:
-            print(f"  ! orders were not read: {text[:200]}")
-        return None
-
-
-# Database connection (for --changed and the sync log)
 def database():
     try:
         import psycopg2
@@ -584,13 +502,13 @@ def last_sync_time():
         conn.close()
 
 
-def log_sync(mode, started, parts_seen, sales_seen, note=""):
+def log_sync(mode, started, parts_seen, note=""):
     conn = database()
     try:
         with conn, conn.cursor() as cur:
-            cur.execute("insert into sync_log (source, mode, started_at, parts_seen, sales_seen, note) "
-                        "values ('shopify', %s, %s, %s, %s, %s)",
-                        (mode, started, parts_seen, sales_seen, note or None))
+            cur.execute("insert into sync_log (source, mode, started_at, parts_seen, note) "
+                        "values ('shopify', %s, %s, %s, %s)",
+                        (mode, started, parts_seen, note or None))
     finally:
         conn.close()
 
@@ -616,7 +534,7 @@ def main():
     parser.add_argument("--full", action="store_true",
                         help="archive parts that are no longer in Shopify (only with a complete download)")
     parser.add_argument("--changed", action="store_true",
-                        help="only parts and orders changed since the last sync (for the hourly run)")
+                        help="only parts changed since the last sync (the 3-hourly run)")
     parser.add_argument("--out", default="shopify_parts.csv", help="CSV file to write")
     parser.add_argument("--active", action="store_true",
                         help="with --sample: only parts that are live (status Active)")
@@ -665,20 +583,11 @@ def main():
         if args.changed:
             print(f"  {len(products):,} parts changed")
 
-        print("Downloading orders ...")
-        sales = fetch_sales(host, token, since)
         clean_dir = HERE / "clean_output"
         clean_dir.mkdir(exist_ok=True)
-        sales_file = clean_dir / "sales.csv"
-        if sales_file.exists():
-            sales_file.unlink()
-        if sales:
-            write_csv(sales, sales_file, SALE_FIELDS)
-            returned = sum(1 for r in sales if r["returned_quantity"] or r["cancelled_at"])
-            print(f"  {len(sales):,} sold order lines ({returned:,} returned or cancelled)")
-        elif sales is not None:
-            print("  no new or changed orders")
-
+        stale = clean_dir / "sales.csv"
+        if stale.exists():
+            stale.unlink()
         live_file = clean_dir / "live_handles.csv"
         if live_file.exists():
             live_file.unlink()
@@ -720,11 +629,11 @@ def main():
             return
         if products:
             run_script("update_database.py", *(["--full"] if args.full and not args.changed else []))
-        elif sales or args.changed:
-            run_script("update_database.py", "--sales-only")
+        elif args.changed:
+            run_script("update_database.py", "--no-parts")
         else:
             print("\nNothing changed in Shopify since the last sync.")
-        log_sync("changed" if args.changed else "full", started, len(products), len(sales or []))
+        log_sync("changed" if args.changed else "full", started, len(products))
         print("\nShopify sync finished.")
     except SyncError as err:
         sys.exit(f"\nSTOPPED: {err}")

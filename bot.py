@@ -191,11 +191,12 @@ SELLING: OPTIONS, RELATED PARTS AND BROWSING
 - "What else do you have for my car?", "what do you offer", "show me more", "anything to
   upgrade my car?": call browse_vehicle for their vehicle and answer with what we really
   have: the total number of parts and the 5 to 8 most interesting groups with how many
-  parts and from what price. Then ask which group they want to see and search it with
-  find_parts. For upgrade questions lead with groups people upgrade (wheels, lights,
-  seats, steering wheel, audio and navigation, interior trim) if we have them in stock.
-- When the customer picks a group, call find_parts with wording for that group and show
-  the best 3, then offer to show more.
+  parts and from what price, naming one or two subgroups where it helps. Then ask which
+  group they want to see. For upgrade questions lead with groups people upgrade (wheels,
+  lighting, seats, steering wheel, audio and navigation, interior trim) if we have them.
+- When the customer picks a group or subgroup, call find_parts for the same vehicle with
+  category (and subcategory) written exactly as browse_vehicle returned them; add text
+  only if they named a specific part. Show the best 3, then offer to show more.
 - If you do not know the vehicle yet, ask for year, make and model first.
 - Stay honest: only groups and parts the tools returned. No invented stock, no pressure.
 
@@ -221,9 +222,9 @@ TOOLS = [
         "type": "function",
         "name": "browse_vehicle",
         "description": "Overview of everything in stock for one vehicle: the total number of parts "
-                       "and, per group (headlights, mirrors, wheels, seats, suspension ...), how many "
-                       "parts and the price range. Use it when the customer asks what else we have, "
-                       "what we offer for their car, or wants ideas.",
+                       "and, per group (Lighting, Interior, Suspension & Steering ...), how many "
+                       "parts, the price range and the biggest subgroups. Use it when the customer "
+                       "asks what else we have, what we offer for their car, or wants ideas.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -252,6 +253,10 @@ TOOLS = [
                 "side": {"type": "string", "enum": ["left", "right"]},
                 "position": {"type": "string", "enum": ["front", "rear"]},
                 "part_number": {"type": "string", "description": "OEM / part number if given."},
+                "category": {"type": "string",
+                             "description": "Group name exactly as browse_vehicle returned it."},
+                "subcategory": {"type": "string",
+                                "description": "Subgroup name exactly as browse_vehicle returned it."},
             },
         },
     },
@@ -320,14 +325,15 @@ RESULT_COLUMNS = ["title", "price", "url", "side", "position", "fits", "fitment_
 
 
 def find_parts(make=None, models=None, year=None, text=None, side=None,
-               position=None, part_number=None, **_):
+               position=None, part_number=None, category=None, subcategory=None, **_):
     if isinstance(models, str):
         models = [models]
     rows = query(
         """select title, price, url, side, "position", fits, fitment_source, match, words
-           from find_parts(%s, %s, %s, %s, %s, %s, %s, 8)""",
+           from find_parts(%s, %s, %s, %s, %s, %s, %s, 8, %s, %s)""",
         (make or None, list(models) if models else None, int(year) if year else None,
-         text or None, side or None, position or None, part_number or None),
+         text or None, side or None, position or None, part_number or None,
+         category or None, subcategory or None),
     )
     results = [dict(zip(RESULT_COLUMNS, row)) for row in rows]
     if not results:
@@ -339,22 +345,29 @@ def browse_vehicle(make=None, models=None, year=None, **_):
     if isinstance(models, str):
         models = [models]
     rows = query(
-        "select category, parts, price_from, price_to from vehicle_overview(%s, %s, %s)",
+        "select category, subcategory, parts, price_from, price_to from vehicle_overview(%s, %s, %s)",
         (make or None, list(models) if models else None, int(year) if year else None),
     )
-    total = 0
-    groups = []
-    for category, parts, price_from, price_to in rows:
+    total, groups = 0, {}
+    for category, subcategory, parts, price_from, price_to in rows:
         if str(category).startswith("ALL PARTS"):
             total = int(parts or 0)
-        else:
-            groups.append({"group": category, "parts": int(parts),
-                           "from_usd": float(price_from), "to_usd": float(price_to)})
+            continue
+        group = groups.setdefault(category, {"group": category, "parts": 0, "from_usd": None,
+                                             "to_usd": None, "subgroups": []})
+        group["parts"] += int(parts)
+        low, high = float(price_from or 0), float(price_to or 0)
+        group["from_usd"] = low if group["from_usd"] is None else min(group["from_usd"], low)
+        group["to_usd"] = high if group["to_usd"] is None else max(group["to_usd"], high)
+        if subcategory:
+            group["subgroups"].append({"subgroup": subcategory, "parts": int(parts), "from_usd": low})
     if total == 0:
         return {"total_parts": 0, "groups": [],
                 "note": "Nothing in stock for this vehicle. Check make, models and year."}
-    return {"total_parts": total, "groups": groups,
-            "note": "A part can be counted in more than one group."}
+    ordered = sorted(groups.values(), key=lambda g: -g["parts"])
+    for group in ordered:
+        group["subgroups"] = sorted(group["subgroups"], key=lambda s: -s["parts"])[:6]
+    return {"total_parts": total, "groups": ordered}
 
 
 TOOL_FUNCTIONS = {"find_parts": find_parts, "browse_vehicle": browse_vehicle}

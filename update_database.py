@@ -1,4 +1,4 @@
-# Merges the clean CSV files (and sales.csv) into the database in one transaction
+# Merges the clean CSV files into the database in one transaction
 
 import argparse
 import os
@@ -41,44 +41,6 @@ create temp table stg_fitment (part_id integer, vehicle_id integer, year_from sm
                                year_to smallint, source text) on commit drop;
 create temp table stg_part_numbers (part_id integer, part_number text) on commit drop;
 """
-
-SALES_STAGING_SQL = """
-create temp table stg_sales (
-    line_item_id bigint, order_id bigint, order_name text, sold_at timestamptz,
-    updated_at timestamptz, cancelled_at timestamptz, financial_status text,
-    fulfillment_status text, handle text, shopify_product_id bigint, title text, sku text,
-    quantity integer, returned_quantity integer, unit_price numeric(10,2), currency text
-) on commit drop;
-"""
-
-SALES_STEP = ("sales rows added or updated", """
-        insert into sales (line_item_id, order_id, order_name, sold_at, updated_at, cancelled_at,
-                           financial_status, fulfillment_status, part_id, handle,
-                           shopify_product_id, title, sku, quantity, returned_quantity,
-                           unit_price, currency)
-        select distinct on (s.line_item_id)
-               s.line_item_id, s.order_id, s.order_name, s.sold_at, s.updated_at, s.cancelled_at,
-               s.financial_status, s.fulfillment_status, p.part_id, s.handle,
-               s.shopify_product_id, s.title, s.sku, s.quantity, coalesce(s.returned_quantity, 0),
-               s.unit_price, s.currency
-        from stg_sales s
-        left join parts p on p.handle = s.handle
-        where s.line_item_id is not null
-        order by s.line_item_id, s.updated_at desc nulls last
-        on conflict (line_item_id) do update
-        set updated_at = excluded.updated_at, cancelled_at = excluded.cancelled_at,
-            financial_status = excluded.financial_status,
-            fulfillment_status = excluded.fulfillment_status,
-            part_id = coalesce(excluded.part_id, sales.part_id),
-            quantity = excluded.quantity, returned_quantity = excluded.returned_quantity,
-            unit_price = excluded.unit_price
-        where (sales.updated_at, sales.cancelled_at, sales.financial_status,
-               sales.fulfillment_status, sales.quantity, sales.returned_quantity, sales.unit_price,
-               sales.part_id)
-              is distinct from
-              (excluded.updated_at, excluded.cancelled_at, excluded.financial_status,
-               excluded.fulfillment_status, excluded.quantity, excluded.returned_quantity,
-               excluded.unit_price, coalesce(excluded.part_id, sales.part_id))""")
 
 # Parts that are no longer in the shop (sold or deleted) stop being offered
 GONE_STEP = ("parts archived (no longer in Shopify)", """
@@ -199,8 +161,8 @@ def main():
                         help="the upload is a complete export; archive parts that are not in it")
     parser.add_argument("--force", action="store_true",
                         help="with --full: archive even when the upload looks much too small")
-    parser.add_argument("--sales-only", action="store_true",
-                        help="load only sales.csv (no parts in this run)")
+    parser.add_argument("--no-parts", action="store_true",
+                        help="no parts in this run: only archive what left the shop")
     parser.add_argument("--db", help="connection string (default: DATABASE_URL from .env)")
     args = parser.parse_args()
 
@@ -210,11 +172,10 @@ def main():
         sys.exit("No database address. Put DATABASE_URL=... in the .env file (see top of this script).")
 
     csv_dir = Path(args.folder)
-    sales_file = csv_dir / "sales.csv"
     live_file = csv_dir / "live_handles.csv"
-    staging_tables = [] if args.sales_only else STAGING_TABLES
-    if args.sales_only and not sales_file.exists() and not live_file.exists():
-        sys.exit(f"Missing {sales_file} / {live_file}.")
+    staging_tables = [] if args.no_parts else STAGING_TABLES
+    if args.no_parts and not live_file.exists():
+        sys.exit(f"Missing {live_file}.")
     for _, filename in staging_tables:
         if not (csv_dir / filename).exists():
             sys.exit(f"Missing {csv_dir / filename} - run clean_parts.py first.")
@@ -258,18 +219,14 @@ def main():
                 rows = {"stg_parts": 0, "stg_fitment": 0}
                 for table, filename in staging_tables:
                     rows[table] = upload(table, filename)
-                sales_rows = 0
-                if sales_file.exists():
-                    cur.execute(SALES_STAGING_SQL)
-                    sales_rows = upload("stg_sales", "sales.csv")
 
                 live_rows = 0
                 if live_file.exists():
                     cur.execute("create temp table stg_live (handle text) on commit drop")
                     live_rows = upload("stg_live", "live_handles.csv")
 
-                if rows["stg_parts"] == 0 and sales_rows == 0 and live_rows == 0:
-                    sys.exit("Nothing to load (no parts and no sales) - database not changed.")
+                if rows["stg_parts"] == 0 and live_rows == 0:
+                    sys.exit("Nothing to load - database not changed.")
 
                 steps = []
                 if rows["stg_parts"] > 0:
@@ -295,8 +252,6 @@ def main():
                               f"ones - NOT archiving anything (use --force if this is right)")
                     else:
                         steps.append(GONE_STEP)
-                if sales_rows > 0:
-                    steps.append(SALES_STEP)
 
                 print("Merging into the database ...", flush=True)
                 for label, sql in steps:
