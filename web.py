@@ -1,6 +1,7 @@
 # Test chat window (Flask) for the parts bot
 
 import hmac
+import json
 import os
 import sys
 import threading
@@ -39,9 +40,50 @@ def shared():
         return _shared
 
 
+# Chat memory in the database: survives restarts and works with several server workers
+def storage_ready():
+    if not _shared.get("storage"):
+        bot.query("create table if not exists chat_state ("
+                  "chat_id text primary key, state jsonb not null, "
+                  "messages integer not null default 0, "
+                  "seen timestamptz not null default now()); "
+                  "alter table chat_state enable row level security; "
+                  "delete from chat_state where seen < now() - interval '1 day' returning 1")
+        _shared["storage"] = True
+
+
+def load_state(chat_id):
+    try:
+        storage_ready()
+        rows = bot.query("select state, messages from chat_state where chat_id = %s "
+                         "and seen > now() - make_interval(secs => %s)", (chat_id, CHAT_LIFETIME))
+    except Exception as exc:
+        print(f"[chat memory] load failed: {str(exc)[:200]}", flush=True)
+        return None
+    if not rows:
+        return None
+    state = rows[0][0]
+    return (json.loads(state) if isinstance(state, str) else state), int(rows[0][1])
+
+
+def save_state(chat_id, entry):
+    state = entry["chat"].state()
+    if state is None:
+        return
+    try:
+        storage_ready()
+        bot.query("insert into chat_state (chat_id, state, messages) values (%s, %s::jsonb, %s) "
+                  "on conflict (chat_id) do update set state = excluded.state, "
+                  "messages = excluded.messages, seen = now() returning 1",
+                  (chat_id, json.dumps(state), entry["count"]))
+    except Exception as exc:
+        print(f"[chat memory] save failed: {str(exc)[:200]}", flush=True)
+
+
 def get_chat(chat_id):
     parts = shared()
     now = time.time()
+    saved = load_state(chat_id)
     with _lock:
         for key in [k for k, v in _chats.items() if now - v["seen"] > CHAT_LIFETIME]:
             del _chats[key]
@@ -53,6 +95,9 @@ def get_chat(chat_id):
             entry = {"chat": bot.Chat(parts["client"], parts["instructions"]),
                      "lock": threading.Lock(), "count": 0, "seen": now}
             _chats[chat_id] = entry
+        if saved and saved[1] >= entry["count"]:
+            entry["chat"].restore(saved[0])
+            entry["count"] = saved[1]
         entry["seen"] = now
         return entry
 
@@ -137,6 +182,7 @@ def chat():
         except Exception as exc:
             print(f"[chat error] {str(exc)[:500]}", flush=True)
             return jsonify(error="Sorry, something went wrong on my side. Please try again."), 500
+        save_state(chat_id, entry)
         return jsonify(reply=answer, searches=entry["chat"].trace if SHOW_SEARCHES else [])
     finally:
         entry["lock"].release()

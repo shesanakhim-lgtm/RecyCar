@@ -352,6 +352,16 @@ create table if not exists sync_log (
 
 alter table sync_log enable row level security;
 
+-- chat memory
+create table if not exists chat_state (
+    chat_id   text primary key,
+    state     jsonb not null,
+    messages  integer not null default 0,
+    seen      timestamptz not null default now()
+);
+
+alter table chat_state enable row level security;
+
 do $$
 begin
     if exists (select 1 from pg_roles where rolname = 'powerbi_reader') then

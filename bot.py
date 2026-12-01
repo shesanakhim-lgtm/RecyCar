@@ -470,6 +470,12 @@ class ClaudeChat:
         self.messages = []
         self.trace = []
 
+    def state(self):
+        return None
+
+    def restore(self, state):
+        pass
+
     def _call(self, model):
         while True:
             if _model_state["cache_ok"]:
@@ -530,6 +536,14 @@ class GeminiChat:
         self.previous_id = None
         self.trace = []
         self.first_turn = True
+
+    # What must be saved to continue this conversation later
+    def state(self):
+        return {"previous_id": self.previous_id, "first_turn": self.first_turn}
+
+    def restore(self, state):
+        self.previous_id = state.get("previous_id")
+        self.first_turn = bool(state.get("first_turn", not self.previous_id))
 
     # One request to one model
     def _call(self, model, model_input):
