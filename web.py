@@ -73,6 +73,30 @@ def health():
     return "ok"
 
 
+# Database timing as seen from this server: /speed
+@app.get("/speed")
+def speed():
+    def timed(sql, params=()):
+        runs = []
+        for _ in range(5):
+            started = time.perf_counter()
+            bot.query(sql, params)
+            runs.append((time.perf_counter() - started) * 1000)
+        return round(sorted(runs)[len(runs) // 2], 1)
+
+    try:
+        bot.query("select 1")
+        return jsonify(
+            round_trip_ms=timed("select 1"),
+            search_ms=timed("select title from find_parts(%s, %s, %s, %s)",
+                            ("BMW", ["X5"], 2015, "headlight")),
+            part_number_ms=timed("select title from find_parts(p_part_number => %s)",
+                                 ("51227294721",)),
+        )
+    except Exception as exc:
+        return jsonify(error=str(exc)[:200]), 500
+
+
 @app.post("/api/start")
 def start():
     data = request.get_json(silent=True) or {}
